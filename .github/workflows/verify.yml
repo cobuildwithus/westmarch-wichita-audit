@@ -1,0 +1,70 @@
+name: Verify entries
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  certificates:
+    runs-on: ubuntu-latest
+    env:
+      WESTMARCH_SANDBOX_IMAGE: westmarch-science:ci
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: frontier
+          fetch-depth: 0
+          persist-credentials: false
+      # Only the host runner and signer execute with host privileges; checker code runs in Docker.
+      - name: Check host program digests
+        working-directory: frontier
+        run: |
+          sha256sum --check <<'PINS'
+          98a13eaf2dddfd18d6f8c61ea681c86c958844f070abda32881ee748fb5d212f  tools/check-entries.py
+          de1285138aded7c37db61380c4e175a6acd1af6e22f4b4e8c4703fb8efc758ad  tools/sign-verdict.mjs
+          PINS
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: "python3 -m pip install --only-binary=:all: PyYAML==6.0.2"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: docker build -t "$WESTMARCH_SANDBOX_IMAGE" - < frontier/tools/Dockerfile
+      - working-directory: frontier
+        env:
+          BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [[ "$BASE_REF" =~ ^0+$ ]]; then
+            python3 -I tools/check-entries.py --jobs-dir "$RUNNER_TEMP/jobs"
+          else
+            python3 -I tools/check-entries.py --changed-only --base-ref "$BASE_REF" --jobs-dir "$RUNNER_TEMP/jobs"
+          fi
+      - if: github.event_name == 'push'
+        working-directory: frontier
+        env:
+          WESTMARCH_V2_VERIFIER_SIGNING_KEY: ${{ secrets.WESTMARCH_V2_VERIFIER_SIGNING_KEY }}
+          WESTMARCH_TREE_PUBLISH_TOKEN: ${{ secrets.WESTMARCH_TREE_PUBLISH_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$WESTMARCH_V2_VERIFIER_SIGNING_KEY" || -z "$WESTMARCH_TREE_PUBLISH_TOKEN" ]]; then
+            echo "Publish secrets are unconfigured. Replay completed."
+            exit 0
+          fi
+          shopt -s nullglob
+          post() {
+            curl --fail-with-body --silent --show-error --retry 3 \
+              -H "Authorization: Bearer $WESTMARCH_TREE_PUBLISH_TOKEN" -H "Content-Type: application/json" \
+              --data-binary "@$2" "https://westmarch.org/api/v2/$1"
+            echo ""
+          }
+          python3 -I tools/check-entries.py --bundle > "$RUNNER_TEMP/frontier.json"
+          for job in "$RUNNER_TEMP"/jobs/*.json; do
+            node tools/sign-verdict.mjs "$job" > "$RUNNER_TEMP/receipt.json"
+            post receipts "$RUNNER_TEMP/receipt.json"
+          done
+          post tree/publish "$RUNNER_TEMP/frontier.json"

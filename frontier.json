@@ -1,0 +1,12 @@
+{
+  "slug": "wichita-audit",
+  "nodeId": "wichita-audit",
+  "title": "Wichita spending audit",
+  "shortLabel": "Wichita audit",
+  "question": "Where does Wichita's public money go, and what specific spending anomalies stand out?",
+  "tags": [
+    "civic-audit"
+  ],
+  "repoUrl": "https://github.com/cobuildwithus/westmarch-wichita-audit",
+  "benchmarkToolsSha": null
+}
